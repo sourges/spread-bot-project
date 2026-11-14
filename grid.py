@@ -198,6 +198,9 @@ def check_config(bots):
             raise ValueError(f"{name}: needs at least 2 levels")
         if bot['usd_per_entry'] <= 0 or bot['count'] < 1:
             raise ValueError(f"{name}: usd_per_entry and count must be positive")
+        extend = bot.get('extend_lower')
+        if extend is not None and not 0 < extend < bot['lower']:
+            raise ValueError(f"{name}: extend_lower must be above 0 and below lower")
 
 
 def open_positions(trades, price):
@@ -324,3 +327,34 @@ def market_price(ticker):
         # and the screen shows 0.283005.
         return round((bid + ask) / 2, 10)
     return ticker['last']
+
+
+def extend_below(levels, new_lower, decimals):
+    """The saved levels plus new ones BELOW them, at the same % step, down to
+    new_lower (the lowest new level is the last one at or above new_lower).
+    The saved levels are not changed, so open trades and their exits still match.
+    e.g. Coinbase CRV 0.2-1.2 (61 levels, 3.03%), new lower 0.15
+         -> adds 0.1941, 0.1884, ... 0.1529 below 0.2
+    If new_lower isn't below the saved bottom, the levels come back unchanged."""
+    if new_lower >= levels[0]:
+        return list(levels)
+    ratio = (levels[-1] / levels[0]) ** (1 / (len(levels) - 1))   # the grid's step
+    added = []
+    k = 1
+    while True:
+        price = levels[0] / ratio ** k
+        if price < new_lower * (1 - 1e-9):      # tiny margin: 0.15 exactly still counts
+            break
+        added.append(round(price, decimals))
+        k += 1
+    result = list(reversed(added)) + list(levels)
+    if len(set(result)) != len(result) or result[0] <= 0:
+        raise ValueError(f"Extending down to {new_lower}: some new levels are identical "
+                         f"after rounding to {decimals} decimals.")
+    return result
+
+
+def is_extension(levels, saved):
+    """True if `levels` is `saved` with extra levels added below it (nothing else changed)."""
+    added = len(levels) - len(saved)
+    return added > 0 and list(levels[added:]) == list(saved)

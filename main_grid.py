@@ -4,7 +4,8 @@ import ccxt
 from dotenv import load_dotenv
 from telegram import Bot
 from telegram.request import HTTPXRequest
-from grid import geometric_levels, tick_to_decimals, check_config, preview_lines, market_price
+from grid import (geometric_levels, tick_to_decimals, check_config, preview_lines, market_price,
+                  extend_below, is_extension)
 from grid_state import load_grid_state
 from telegram_send import send_with_retries
 from grid_bot import (GridBot, run_bots, print_status, daily_summary, check_funding,
@@ -49,6 +50,17 @@ def build_bot(exchange, cfg, alert):
     if len(set(levels)) != len(levels):
         raise ValueError(f"{pair}: some levels are identical after rounding. Use fewer levels.")
 
+    # Optional 'extend_lower': more levels BELOW 'lower', same % step. 'lower',
+    # 'upper' and 'levels' still describe the original grid, so it's the same
+    # grid on every restart. With saved trades, recover() keeps the new levels
+    # only if they are the saved ones plus levels below them.
+    if cfg.get('extend_lower') is not None:
+        levels = extend_below(levels, cfg['extend_lower'], price_decimals)
+    saved = load_grid_state(GridBot.default_state_file(exchange, pair))
+    extended_from = None
+    if saved and is_extension(levels, saved['levels']):
+        extended_from = saved['levels'][0]
+
     bot = GridBot(exchange, pair, levels, cfg['usd_per_entry'], amount_decimals,
                   min_amount, alert, count=cfg['count'], check_interval=CHECK_INTERVAL)
 
@@ -58,7 +70,11 @@ def build_bot(exchange, cfg, alert):
     trades = state['trades'] if state else []
     price = market_price(exchange.fetch_ticker(pair))
     print(f"\n=== {exchange.id} {pair} ===")
-    if state and state['levels'] != levels:
+    if extended_from is not None:
+        added = len(levels) - len(state['levels'])
+        print(f"  📉 extending range down: +{added} levels below {extended_from}, "
+              f"new bottom {levels[0]}")
+    elif state and state['levels'] != levels:
         print("  (settings changed: using the SAVED levels so open trades still match)")
         levels = state['levels']
     print(f"Price {price} | {len(levels)} levels {levels[0]}–{levels[-1]} | "

@@ -780,6 +780,63 @@ class GridBotTest(unittest.IsolatedAsyncioTestCase):
         lines, short = funding_report(rows, {'coinbase': {}})
         self.assertEqual(short, ["coinbase USDC: need 10.00, have 0.00 (short 10.00)"])
 
+    # ---------- range extended downward ----------
+    # test grid step: (0.38077 / 0.32829) ** (1/5) = 1.0301
+    # 0.32829 / 1.0301 = 0.31870, / 1.0301 again = 0.30938, again 0.30034 (>= 0.30)
+    EXTENDED = [0.30034, 0.30938, 0.3187, 0.32829, 0.33818, 0.34835, 0.35884,
+                0.36964, 0.38077]
+
+    async def saved_then_extended(self):
+        """A run with the normal grid (saved), then a restart with levels added below."""
+        await self.bot.run_cycle()                       # saves the 6 levels + trades
+        bot = self.make_bot(self.EXTENDED)
+        with contextlib.redirect_stdout(io.StringIO()):
+            await bot.recover()
+        return bot
+
+    async def test_recover_keeps_levels_added_below(self):
+        bot = await self.saved_then_extended()
+        self.assertEqual(bot.levels, self.EXTENDED)
+        self.assertEqual(len(bot.trades), 3)             # open trades still there
+        self.assertTrue(any("📉 RANGE EXTENDED DOWN: +3 levels below 0.32829, new bottom 0.30034."
+                            in a for a in self.alerts))
+        bot.save()
+        self.assertEqual(load_grid_state(self.state_file)['levels'], self.EXTENDED)
+
+    async def test_recover_other_change_still_uses_saved(self):
+        await self.bot.run_cycle()
+        bot = self.make_bot([0.3, 0.32829, 0.33818, 0.34835, 0.35884, 0.36964, 0.4])  # top changed
+        with contextlib.redirect_stdout(io.StringIO()):
+            await bot.recover()
+        self.assertEqual(bot.levels, self.levels)
+        self.assertTrue(any("Grid settings changed" in a for a in self.alerts))
+        self.assertFalse(any("RANGE EXTENDED" in a for a in self.alerts))
+
+    async def test_buys_below_old_bottom_after_extending(self):
+        bot = await self.saved_then_extended()
+        # price 0.32 is below the old bottom (0.32829): before, OUT OF RANGE; now inside.
+        # Nearest free levels below 0.32: 0.3187 and 0.30938
+        self.exchange.price = 0.32
+        with contextlib.redirect_stdout(io.StringIO()):
+            await bot.run_cycle()
+        self.assertEqual(bot.range_state, 'inside')
+        buys = sorted(o['price'] for o in self.exchange.fetch_open_orders('CRV/USD')
+                      if o['side'] == 'buy')
+        self.assertIn(0.3187, buys)
+        self.assertIn(0.30938, buys)
+
+    async def test_funding_counts_levels_added_below(self):
+        # before the restart saves them, the state file still has 6 levels.
+        # Price 0.3795, no trades: 8 levels below = 8 x 61 = 488 USD (was 5 x 61 = 305)
+        bot = self.make_bot(self.EXTENDED)
+        save_grid_state({'exchange': 'kraken', 'pair': 'CRV/USD', 'levels': self.levels,
+                         'trades': [], 'total_profit': 0, 'completed': 0}, self.state_file)
+        self.exchange.balance = {'USD': 300, 'CRV': 1000}
+        with contextlib.redirect_stdout(io.StringIO()):
+            await check_funding([bot], bot.alert)
+        funding = [a for a in self.alerts if 'FUNDING' in a]
+        self.assertIn("kraken USD: need 488.00, have 300.00 (short 188.00)", funding[0])
+
     async def test_check_funding_alerts_when_short(self):
         # no trades yet, price 0.3795: longs at the 5 levels below = 5 * 61 = 305 USD,
         # short at 0.38077 = 61 / 0.38077 = 160.20 CRV

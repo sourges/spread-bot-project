@@ -2,7 +2,7 @@ import unittest
 from grid import grid_levels, split_levels, centered_grid, tick_to_decimals, geometric_levels, free_levels_below, free_levels_above, exit_order, neighbor_level, live_entries, plan_entries
 
 from grid import order_amount, bot_name, check_config, open_positions, funding_needs, range_position
-from grid import preview_lines, market_price
+from grid import preview_lines, market_price, extend_below, is_extension, geometric_levels as gl
 
 
 class LevelTest(unittest.TestCase):
@@ -485,6 +485,57 @@ class MarketPriceTest(unittest.TestCase):
         # ask below bid only happens with bad data: don't trust it
         self.assertEqual(market_price({'bid': 1.2, 'ask': 1.0, 'last': 0.9}), 0.9)
 
+
+
+class ExtendBelowTest(unittest.TestCase):
+
+    def test_small_grid_by_hand(self):
+        # step 10%: 1.0 / 1.1 = 0.90909 -> 0.9091, 1.0 / 1.21 = 0.82645 -> 0.8264
+        # 1.0 / 1.331 = 0.7513 is below 0.8 -> stop
+        self.assertEqual(extend_below([1.0, 1.1, 1.21], 0.8, 4),
+                         [0.8264, 0.9091, 1.0, 1.1, 1.21])
+
+    def test_level_exactly_at_new_lower_is_kept(self):
+        # step x2: 1 -> 0.5 -> 0.25 (exactly the new lower)
+        self.assertEqual(extend_below([1.0, 2.0, 4.0], 0.25, 4), [0.25, 0.5, 1.0, 2.0, 4.0])
+
+    def test_coinbase_crv_down_to_015(self):
+        # 0.2-1.2, 61 levels: step 6 ** (1/60) = 1.0303. 0.2 / 1.0303 = 0.1941 ...
+        # 9 new levels; the 10th (0.1484) is below 0.15
+        saved = gl(0.2, 1.2, 61, 4)
+        extended = extend_below(saved, 0.15, 4)
+        self.assertEqual(extended[:9], [0.1529, 0.1575, 0.1623, 0.1672, 0.1723,
+                                        0.1775, 0.1829, 0.1884, 0.1941])
+        self.assertEqual(extended[9:], saved)                    # old levels untouched
+
+    def test_not_below_bottom_changes_nothing(self):
+        self.assertEqual(extend_below([1.0, 1.1, 1.21], 1.0, 4), [1.0, 1.1, 1.21])
+        self.assertEqual(extend_below([1.0, 1.1, 1.21], 1.05, 4), [1.0, 1.1, 1.21])
+
+    def test_new_lower_above_the_next_level_adds_none(self):
+        # next level down would be 0.9091, which is below 0.95
+        self.assertEqual(extend_below([1.0, 1.1, 1.21], 0.95, 4), [1.0, 1.1, 1.21])
+
+    def test_identical_after_rounding_raises(self):
+        # 0.001 / 1.1 = 0.000909 -> rounds to 0.001 at 3 decimals = same as the bottom
+        with self.assertRaises(ValueError):
+            extend_below([0.001, 0.0011, 0.00121], 0.0008, 3)
+
+    def test_config_extend_lower_must_be_below_lower(self):
+        cfg = {'exchange': 'coinbase', 'pair': 'CRV/USDC', 'lower': 0.2, 'upper': 1.2,
+               'levels': 61, 'usd_per_entry': 60, 'count': 2}
+        check_config([dict(cfg, extend_lower=0.15)])              # fine
+        with self.assertRaises(ValueError):
+            check_config([dict(cfg, extend_lower=0.25)])          # above lower
+        with self.assertRaises(ValueError):
+            check_config([dict(cfg, extend_lower=0)])
+
+    def test_is_extension(self):
+        saved = [1.0, 1.1, 1.21]
+        self.assertTrue(is_extension([0.9091, 1.0, 1.1, 1.21], saved))
+        self.assertFalse(is_extension(saved, saved))                 # nothing added
+        self.assertFalse(is_extension([0.9091, 1.0, 1.1, 1.3], saved))  # top changed too
+        self.assertFalse(is_extension([1.0, 1.1, 1.21, 1.331], saved))  # added ABOVE
 
 if __name__ == '__main__':
     unittest.main()

@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timedelta
 import ccxt
 from grid import (plan_entries, exit_order, order_amount, bot_name,
-                  open_positions, funding_needs, range_position, market_price)
+                  open_positions, funding_needs, range_position, market_price, is_extension)
 from grid_state import save_grid_state, load_grid_state
 from log_trade import log_trade
 from order_cost import trades_cost
@@ -57,6 +57,11 @@ class OrderProblem(Exception):
 
 
 class GridBot:
+    @staticmethod
+    def default_state_file(exchange, pair):
+        """grid_state_kraken_CRV_USD.json"""
+        return f"grid_state_{bot_name(exchange.id, pair)}.json"
+
     def __init__(self, exchange, pair, levels, usd_per_entry, amount_decimals,
                  min_amount, alert, count=2, check_interval=60,
                  state_file=None, log_file=None, csv_file=None, errors_file=None):
@@ -83,7 +88,7 @@ class GridBot:
         self.check_interval = check_interval
         self.name = bot_name(exchange.id, pair)          # 'kraken_CRV_USD'
         self.label = f"{exchange.id} {pair}"             # 'kraken CRV/USD'
-        self.state_file = state_file or f"grid_state_{self.name}.json"
+        self.state_file = state_file or self.default_state_file(exchange, pair)
         self.log_file = log_file or f"grid_trades_{self.name}.txt"
         self.csv_file = csv_file or f"grid_completed_{self.name}.csv"
         self.errors_file = errors_file or ERRORS_FILE
@@ -155,10 +160,19 @@ class GridBot:
             if saved != (self.exchange.id, self.pair):
                 raise OrderProblem(f"{self.state_file} belongs to {saved[0]} {saved[1]}, "
                                    f"not {self.label}. Nothing was placed.")
-            if state['levels'] != self.levels:
-                await self.alert("⚠️ Grid settings changed since last run. "
-                                 "Using the SAVED levels so open trades still match.")
-            self.levels = state['levels']
+            saved_levels = state['levels']
+            if is_extension(self.levels, saved_levels):
+                # 'lower' was moved down: keep the new levels below the saved ones
+                added = len(self.levels) - len(saved_levels)
+                await self.alert(f"📉 RANGE EXTENDED DOWN: +{added} levels below "
+                                 f"{saved_levels[0]}, new bottom {self.levels[0]}.\n"
+                                 f"Open trades are unchanged. Each new buy level needs "
+                                 f"${self.usd_per_entry} of {self.quote}.")
+            else:
+                if saved_levels != self.levels:
+                    await self.alert("⚠️ Grid settings changed since last run. "
+                                     "Using the SAVED levels so open trades still match.")
+                self.levels = saved_levels
             self.trades = state['trades']
             self.total_profit = state['total_profit']
             self.completed = state['completed']
@@ -707,7 +721,11 @@ async def check_funding(bots, alert):
         for bot in bots:
             state = load_grid_state(bot.state_file)
             trades = state['trades'] if state else []
-            levels = state['levels'] if state else bot.levels
+            # saved levels, unless the bot just added levels below them
+            if state and not is_extension(bot.levels, state['levels']):
+                levels = state['levels']
+            else:
+                levels = bot.levels
             price = market_price(bot.exchange.fetch_ticker(bot.pair))
             needs = funding_needs(levels, price, trades, bot.usd_per_entry)
             rows.append((bot.exchange.id, bot.label, bot.quote, bot.coin, needs))
