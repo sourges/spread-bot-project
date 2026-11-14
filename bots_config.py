@@ -25,7 +25,7 @@ BOTS = [
 
     {'exchange': 'coinbase', 'pair': 'ANKR/USDC',
      'lower': 0.00389, 'upper': 0.0055, 'levels': 13,
-     'usd_per_entry': 30, 'count': 2},
+     'usd_per_entry': 30, 'count': 2, 'extend_lower': 0.0025},
 
     {'exchange': 'coinbase', 'pair': 'UNI/USDC',
      'lower': 2.516, 'upper': 16.816, 'levels': 65,
