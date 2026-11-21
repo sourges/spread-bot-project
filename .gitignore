@@ -171,6 +171,7 @@ trend_paper_state.json
 trend_paper_state.json.tmp
 trend_paper_trades.csv
 trend_errors.txt
+backtest/data/
 
 # Spyder project settings
 .spyderproject
