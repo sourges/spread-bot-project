@@ -256,6 +256,15 @@ class SpreadBotTest(unittest.IsolatedAsyncioTestCase):
 
 
 
+
+class TelegramTimeoutTest(unittest.TestCase):
+
+    def test_waits_30_seconds_for_telegram(self):
+        # library default is 5 s, which caused triple alerts when Telegram was slow
+        bot = SpreadBot(FakeExchange(), 'USDG/USD', 0.9999, 1.0, 100,
+                        telegram_token='123:fake', chat_id='1')
+        self.assertEqual(bot.telegram_bot.request.read_timeout, 30)
+
 class PostOnlyStepTest(unittest.IsolatedAsyncioTestCase):
     """Post-only orders, 5 tries per price, one step further, hourly move back.
     Normal prices: buy 0.9999, sell 1.0. One step = 0.0001."""

@@ -3,6 +3,7 @@ import time
 from datetime import datetime
 import ccxt
 from telegram import Bot
+from telegram.request import HTTPXRequest
 from log_trade import log_trade
 from state import save_state, load_state, save_totals, load_totals
 from telegram_send import send_with_retries
@@ -28,6 +29,12 @@ def step_price(normal, side, steps, step):
     return round(normal + direction * steps * step, 8)
 
 
+# Seconds to wait for Telegram's reply. The library default is 5 s: when Telegram
+# was slow (Nov 19) the message was delivered but the reply came late, so it
+# counted as a time-out and the retry sent it again (3 copies). Same as the grid.
+TELEGRAM_TIMEOUT = 30
+
+
 class SpreadBot:
     def __init__(self, exchange, pair, buy_price, sell_price, amount, 
                  telegram_token, chat_id, check_interval=60, totals_file='spread_totals.json',
@@ -43,7 +50,11 @@ class SpreadBot:
         self.amount = amount
         # compound=True: profit is added to each new buy (see buy_amount)
         self.compound = compound
-        self.telegram_bot = Bot(token=telegram_token)
+        self.telegram_bot = Bot(token=telegram_token,
+                                request=HTTPXRequest(connect_timeout=TELEGRAM_TIMEOUT,
+                                                     read_timeout=TELEGRAM_TIMEOUT,
+                                                     write_timeout=TELEGRAM_TIMEOUT,
+                                                     pool_timeout=TELEGRAM_TIMEOUT))
         self.chat_id = chat_id
         self.check_interval = check_interval
         
