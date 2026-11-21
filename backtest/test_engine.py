@@ -45,6 +45,10 @@ class RoundTripTest(unittest.TestCase):
         self.assertAlmostEqual(r['return_pct'], 1.0)     # 100 -> 101
         self.assertAlmostEqual(r['vs_hold_pct'], 1.0)    # holding cash only stays 100
         self.assertAlmostEqual(r['inventory_pnl'], 0.0)
+        # volume: bought $10 + sold $11 = $21 over 3 minutes;
+        # per 30 days = 21 x 43,200 minutes / 3 minutes = 302,400
+        self.assertAlmostEqual(r['volume'], 21.0)
+        self.assertAlmostEqual(r['volume_30d'], 302400.0)
 
     def test_touch_does_not_fill(self):
         s = sim(cash=100, coins=0)

@@ -51,8 +51,15 @@ def main(args):
     candle_path, live_path = args[0], args[1]
     opts = dict(zip(args[2::2], args[3::2]))
     start, end = parse_time(opts['--start']), parse_time(opts['--end'])
-    market = load_market(candle_path.replace('_1m.csv', '_market.json'))
-    candles = candles_between(load_candles(candle_path), start, end)
+    try:
+        market = load_market(candle_path.replace('_1m.csv', '_market.json'))
+        candles = candles_between(load_candles(candle_path), start, end)
+        live_rows = live_trades(live_path, start, end)
+    except FileNotFoundError as e:
+        print(f"File not found: {e.filename}\n"
+              f"Candles: download with python -m backtest.fetch_candles. "
+              f"Live trades: copy the bot's grid_completed CSV from the 24/7 PC.")
+        return
     if not candles:
         print("No candles between those times.")
         return
@@ -61,11 +68,12 @@ def main(args):
     sim = run(candles, levels, market, float(opts['--usd']), int(opts.get('--count', 2)),
               float(opts['--fee']) / 100, local_times=True)
     back = summary(sim.completed)
-    live = summary(live_trades(live_path, start, end))
+    live = summary(live_rows)
     print(f"{market['pair']}  {start} to {end}  ({len(candles)} candles)")
     print(f"{'':>12} {'trips':>6} {'longs':>6} {'shorts':>6} {'profit $':>9}")
     for name, s in (('live', live), ('backtest', back)):
         print(f"{name:>12} {s['trips']:>6} {s['longs']:>6} {s['shorts']:>6} {s['profit']:>9.2f}")
+    print(f"backtest volume: ${sim.volume:,.0f} (buys + sells)")
     if live['trips']:
         print(f"backtest / live trips: {back['trips'] / live['trips']:.2f} "
               f"(near 1.0 = realistic; well above 1.0 = backtest too optimistic)")

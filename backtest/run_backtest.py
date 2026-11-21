@@ -10,6 +10,8 @@ Options (defaults in brackets):
     --usd 50              USD per entry (like usd_per_entry)
     --count 2             entries per side (like count)
     --fees 0,0.4          maker fee in % to compare (0 = Binance.US, 0.4 = Kraken)
+    --volume-target 50000 show whether each row reaches this much volume per 30 days
+                          (e.g. Coinbase Advanced 2). Leave it out to skip that column.
 
 Prints one table per half. The step marked * is the one picked on the FIRST
 half (best result vs simply holding, at the first fee). If it isn't also good
@@ -21,12 +23,13 @@ from datetime import datetime, timezone
 from backtest.sweep import load_candles, load_market, levels_for_step, halves, run
 
 HEADER = (f"{'step':>6} {'fee':>5} {'levels':>6} {'trips':>6} {'grid $':>9} {'coins $':>9} "
-          f"{'total %':>8} {'hold %':>7} {'vs hold %':>9} {'max dd %':>8} {'out %':>6} {'skip':>5}")
+          f"{'total %':>8} {'hold %':>7} {'vs hold %':>9} {'max dd %':>8} {'out %':>6} {'skip':>5} "
+          f"{'30d vol $':>10}")
 
 
 def parse(args):
     opts = {'steps': [0.2, 0.5, 1.0, 2.0], 'range': 30.0, 'usd': 50.0, 'count': 2,
-            'fees': [0.0, 0.4]}
+            'fees': [0.0, 0.4], 'volume_target': None}
     path = None
     i = 0
     while i < len(args):
@@ -36,6 +39,9 @@ def parse(args):
             i += 2
         elif a in ('--range', '--usd'):
             opts[a[2:]] = float(args[i + 1])
+            i += 2
+        elif a == '--volume-target':
+            opts['volume_target'] = float(args[i + 1])
             i += 2
         elif a == '--count':
             opts['count'] = int(args[i + 1])
@@ -50,11 +56,14 @@ def day(ms):
     return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime('%Y-%m-%d')
 
 
-def row_text(step, fee, n_levels, r, mark=''):
-    return (f"{step:>5}%{mark} {fee:>4}% {n_levels:>6} {r['round_trips']:>6} "
+def row_text(step, fee, n_levels, r, mark='', volume_target=None):
+    text = (f"{step:>5}%{mark} {fee:>4}% {n_levels:>6} {r['round_trips']:>6} "
             f"{r['grid_profit']:>9.2f} {r['inventory_pnl']:>9.2f} {r['return_pct']:>8.2f} "
             f"{r['hold_return_pct']:>7.2f} {r['vs_hold_pct']:>9.2f} {r['max_drawdown_pct']:>8.2f} "
-            f"{r['out_of_range_pct']:>6.1f} {r['skipped_entries']:>5}")
+            f"{r['out_of_range_pct']:>6.1f} {r['skipped_entries']:>5} {r['volume_30d']:>10.0f}")
+    if volume_target is not None:
+        text += '  yes' if r['volume_30d'] >= volume_target else '  no'
+    return text
 
 
 def sweep(candles, market, opts):
@@ -85,7 +94,7 @@ def pick(results, fee):
 
 def print_table(title, results, opts, chosen):
     print(f"\n{title}")
-    print(HEADER)
+    print(HEADER + (f"  {'tier?':>4}" if opts.get('volume_target') is not None else ''))
     for step in opts['steps']:
         if results.get((step, None), 0) is None:
             print(f"{step:>5}%  skipped: price tick too coarse for this step (levels merge)")
@@ -93,7 +102,7 @@ def print_table(title, results, opts, chosen):
         for fee in opts['fees']:
             levels, r = results[(step, fee)]
             mark = '*' if step == chosen else ' '
-            print(row_text(step, fee, len(levels), r, mark))
+            print(row_text(step, fee, len(levels), r, mark, opts.get('volume_target')))
 
 
 def main(args):
@@ -101,8 +110,13 @@ def main(args):
     if not path:
         print(__doc__)
         return
-    market = load_market(path.replace('_1m.csv', '_market.json'))
-    candles = load_candles(path)
+    try:
+        market = load_market(path.replace('_1m.csv', '_market.json'))
+        candles = load_candles(path)
+    except FileNotFoundError as e:
+        print(f"File not found: {e.filename}\n"
+              f"Download it first with: python -m backtest.fetch_candles <exchange> <PAIR> <start> <end>")
+        return
     first, second = halves(candles)
     print(f"{market['exchange']} {market['pair']}: {len(candles)} candles, "
           f"{day(candles[0]['ts_ms'])} to {day(candles[-1]['ts_ms'])}")
@@ -110,6 +124,10 @@ def main(args):
     print("grid $ = profit from finished round trips; coins $ = gain/loss on everything else "
           "(held coins, open trades)")
     print("skip = entry attempts blocked for lack of money (counted every minute it was blocked)")
+    print("30d vol $ = average buy + sell volume per 30 days (what fee tiers count)")
+    if opts['volume_target'] is not None:
+        print(f"tier? = reaches ${opts['volume_target']:,.0f} per 30 days with THIS grid alone "
+              f"(your other bots on the same exchange add to it)")
 
     first_results = sweep(first, market, opts)
     chosen = pick(first_results, opts['fees'][0])

@@ -18,6 +18,8 @@ Money: `cash` (USD/USDC) and `coins`. Maker fee on every fill, taken in cash.
 """
 from grid import plan_entries, order_amount
 
+MINUTES_30D = 30 * 24 * 60
+
 
 def buy_fills(price, low, tick):
     return low <= price - tick + 1e-12
@@ -43,6 +45,7 @@ class GridSim:
         self.trades = []            # same dicts as the live bot
         self.completed = []         # one dict per finished round trip
         self.fees_paid = 0.0
+        self.volume = 0.0           # USD value of every fill (entries + exits): counts for fee tiers
         self.skipped = 0            # entries not placed for lack of money
         self.candles = 0
         self.out_of_range = 0
@@ -70,6 +73,7 @@ class GridSim:
 
     def buy(self, amount, price):
         cost = amount * price
+        self.volume += cost
         self.cash -= cost + cost * self.fee
         self.coins += amount
         self.fees_paid += cost * self.fee
@@ -77,6 +81,7 @@ class GridSim:
 
     def sell(self, amount, price):
         value = amount * price
+        self.volume += value
         self.cash += value - value * self.fee
         self.coins -= amount
         self.fees_paid += value * self.fee
@@ -173,6 +178,9 @@ class GridSim:
             'grid_profit': grid_profit,                     # from finished round trips
             'inventory_pnl': end_value - start_value - grid_profit,   # everything else
             'fees': self.fees_paid,
+            'volume': self.volume,
+            # average per 30 days (exchanges rank fee tiers on the last 30 days)
+            'volume_30d': self.volume / (self.candles / MINUTES_30D) if self.candles else 0.0,
             'start_value': start_value,
             'end_value': end_value,
             'hold_value': hold_value,
