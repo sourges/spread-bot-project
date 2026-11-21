@@ -24,18 +24,24 @@ def load_market(json_path):
         return json.load(f)
 
 
+def levels_between(lower, upper, step_pct, decimals):
+    """Grid from lower to upper, one level about every step_pct %.
+    e.g. 1.0 to 1.21 at 10%: ln(1.21) / ln(1.1) = 2 steps -> 1.0, 1.1, 1.21.
+    Returns None if rounding merges levels (price tick too coarse)."""
+    steps = max(1, round(math.log(upper / lower) / math.log(1 + step_pct / 100)))
+    levels = geometric_levels(lower, upper, steps + 1, decimals)
+    if len(set(levels)) != len(levels):
+        return None
+    return levels
+
+
 def levels_for_step(center, step_pct, range_pct, decimals):
     """Grid around `center`: from center / (1 + range) up to center * (1 + range),
     one level every step_pct %.
     e.g. center 100, range 21%, step 10% -> 82.64 ... 121 in 5 levels
     (ln(1.4641) / ln(1.1) = 4 steps). Returns None if rounding merges levels."""
-    lower = center / (1 + range_pct / 100)
-    upper = center * (1 + range_pct / 100)
-    steps = round(math.log(upper / lower) / math.log(1 + step_pct / 100))
-    levels = geometric_levels(lower, upper, steps + 1, decimals)
-    if len(set(levels)) != len(levels):
-        return None
-    return levels
+    return levels_between(center / (1 + range_pct / 100), center * (1 + range_pct / 100),
+                          step_pct, decimals)
 
 
 def halves(candles):

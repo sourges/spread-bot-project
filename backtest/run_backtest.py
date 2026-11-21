@@ -3,10 +3,13 @@
 Run from the spread-bot-project folder:
     python -m backtest.run_backtest backtest/data/binanceus_BTC_USD_1m.csv
     python -m backtest.run_backtest backtest/data/binanceus_LINK_USD_1m.csv --range 30 --usd 50
+    python -m backtest.run_backtest backtest/data/coinbase_UNI_USDC_1m.csv --lower 2.516 --upper 16.816
 
 Options (defaults in brackets):
     --steps 0.2,0.5,1,2   grid step sizes in % to try
     --range 30            grid from price/1.30 to price*1.30, centred on each half's start
+    --lower / --upper     a FIXED range instead (e.g. your live grid's), same for both halves;
+                          give both. Overrides --range.
     --usd 50              USD per entry (like usd_per_entry)
     --count 2             entries per side (like count)
     --fees 0,0.4          maker fee in % to compare (0 = Binance.US, 0.4 = Kraken)
@@ -20,7 +23,8 @@ on the second half, it was probably luck.
 import sys
 from datetime import datetime, timezone
 
-from backtest.sweep import load_candles, load_market, levels_for_step, halves, run
+from backtest.sweep import (load_candles, load_market, levels_for_step, levels_between,
+                            halves, run)
 
 HEADER = (f"{'step':>6} {'fee':>5} {'levels':>6} {'trips':>6} {'grid $':>9} {'coins $':>9} "
           f"{'total %':>8} {'hold %':>7} {'vs hold %':>9} {'max dd %':>8} {'out %':>6} {'skip':>5} "
@@ -29,7 +33,7 @@ HEADER = (f"{'step':>6} {'fee':>5} {'levels':>6} {'trips':>6} {'grid $':>9} {'co
 
 def parse(args):
     opts = {'steps': [0.2, 0.5, 1.0, 2.0], 'range': 30.0, 'usd': 50.0, 'count': 2,
-            'fees': [0.0, 0.4], 'volume_target': None}
+            'fees': [0.0, 0.4], 'volume_target': None, 'lower': None, 'upper': None}
     path = None
     i = 0
     while i < len(args):
@@ -37,7 +41,7 @@ def parse(args):
         if a in ('--steps', '--fees'):
             opts[a[2:]] = [float(x) for x in args[i + 1].split(',')]
             i += 2
-        elif a in ('--range', '--usd'):
+        elif a in ('--range', '--usd', '--lower', '--upper'):
             opts[a[2:]] = float(args[i + 1])
             i += 2
         elif a == '--volume-target':
@@ -71,7 +75,10 @@ def sweep(candles, market, opts):
     results = {}
     center = candles[0]['open']
     for step in opts['steps']:
-        levels = levels_for_step(center, step, opts['range'], market['price_decimals'])
+        if opts.get('lower') is not None:
+            levels = levels_between(opts['lower'], opts['upper'], step, market['price_decimals'])
+        else:
+            levels = levels_for_step(center, step, opts['range'], market['price_decimals'])
         if levels is None:
             results[(step, None)] = None
             continue
@@ -110,6 +117,12 @@ def main(args):
     if not path:
         print(__doc__)
         return
+    if (opts['lower'] is None) != (opts['upper'] is None):
+        print("Give both --lower and --upper (or neither, to use --range).")
+        return
+    if opts['lower'] is not None and not 0 < opts['lower'] < opts['upper']:
+        print("--lower must be above 0 and below --upper.")
+        return
     try:
         market = load_market(path.replace('_1m.csv', '_market.json'))
         candles = load_candles(path)
@@ -120,7 +133,11 @@ def main(args):
     first, second = halves(candles)
     print(f"{market['exchange']} {market['pair']}: {len(candles)} candles, "
           f"{day(candles[0]['ts_ms'])} to {day(candles[-1]['ts_ms'])}")
-    print(f"range ±{opts['range']}% around each half's start, ${opts['usd']}/entry, count {opts['count']}")
+    if opts['lower'] is not None:
+        where = f"fixed range {opts['lower']} to {opts['upper']} (both halves)"
+    else:
+        where = f"range ±{opts['range']}% around each half's start"
+    print(f"{where}, ${opts['usd']}/entry, count {opts['count']}")
     print("grid $ = profit from finished round trips; coins $ = gain/loss on everything else "
           "(held coins, open trades)")
     print("skip = entry attempts blocked for lack of money (counted every minute it was blocked)")

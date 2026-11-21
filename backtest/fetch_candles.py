@@ -60,6 +60,16 @@ def market_info(exchange, pair):
             'min_amount': (market.get('limits', {}).get('amount', {}) or {}).get('min') or 0}
 
 
+def first_saved(csv_path):
+    """Time of the first candle in an existing file, or None."""
+    if not os.path.exists(csv_path):
+        return None
+    with open(csv_path, newline='') as f:
+        for row in csv.DictReader(f):
+            return int(row['ts_ms'])
+    return None
+
+
 def resume_from(csv_path, start_ms):
     """Where to start: after the last saved candle, or start_ms for a new file."""
     if not os.path.exists(csv_path):
@@ -74,6 +84,12 @@ def resume_from(csv_path, start_ms):
 def download(exchange, pair, start_ms, end_ms, csv_path, limit=1000, progress=print):
     """Page through fetch_ohlcv from start_ms up to (not including) end_ms,
     appending rows to csv_path. Returns how many candles were written."""
+    first = first_saved(csv_path)
+    if first is not None and first > start_ms + MINUTE_MS:
+        # this tool only ADDS newer candles; it can't fill in before the file's start
+        progress(f"Warning: {csv_path} starts at {ms_to_text(first)}, later than the "
+                 f"{ms_to_text(start_ms)} you asked for. Only newer candles get added. "
+                 f"For the earlier ones, delete the file (del {csv_path}) and run this again.")
     since = resume_from(csv_path, start_ms)
     new_file = not os.path.exists(csv_path)
     written = 0

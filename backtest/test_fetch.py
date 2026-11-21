@@ -59,6 +59,24 @@ class DownloadTest(unittest.TestCase):
         # [0-3] -> 0,1   [2-5] empty   [6-9] empty   [10-13] -> 10..13   = 6 candles
         self.assertEqual(self.fetch(FakeOHLCV(20, gap=range(2, 10)), 14), 6)
 
+    def test_warns_when_file_starts_later_than_asked(self):
+        # file already holds minutes 10..13; asking from minute 0 can't fill 0..9
+        ex = FakeOHLCV(20)
+        with contextlib.redirect_stdout(io.StringIO()):
+            download(ex, 'X/USD', START + 10 * MINUTE_MS, START + 14 * MINUTE_MS, CSV, limit=4)
+        notes = []
+        download(ex, 'X/USD', START, START + 14 * MINUTE_MS, CSV, limit=4, progress=notes.append)
+        self.assertTrue(any("starts at 2026-01-01 00:10, later than the 2026-01-01 00:00" in n
+                            and "del " in n for n in notes))
+
+    def test_no_warning_when_file_covers_start(self):
+        ex = FakeOHLCV(20)
+        with contextlib.redirect_stdout(io.StringIO()):
+            download(ex, 'X/USD', START, START + 6 * MINUTE_MS, CSV, limit=4)
+        notes = []
+        download(ex, 'X/USD', START, START + 10 * MINUTE_MS, CSV, limit=4, progress=notes.append)
+        self.assertFalse(any("Warning" in n for n in notes))
+
     def test_warns_when_history_starts_late(self):
         ex = FakeOHLCV(0)
         ex.data = [[START + 2 * 24 * 60 * MINUTE_MS, 1, 1, 1, 1, 1]]  # first candle 2 days later
