@@ -110,14 +110,15 @@ async def main():
         print(f"❌ bots_config.py: {e}")
         return
 
-    # ccxt calls pause the whole program for a moment, so give Telegram
-    # 30 s instead of the default 5 s before calling it "timed out".
-    telegram = Bot(token=TELEGRAM_TOKEN,
-                   request=HTTPXRequest(connect_timeout=30, read_timeout=30,
-                                        write_timeout=30, pool_timeout=30))
+    def make_send():
+        """Called inside the alert sender's own thread: its own Telegram connection."""
+        telegram = Bot(token=TELEGRAM_TOKEN,
+                       request=HTTPXRequest(connect_timeout=30, read_timeout=30,
+                                            write_timeout=30, pool_timeout=30))
 
-    async def send(message):
-        await telegram.send_message(chat_id=CHAT_ID, text=message)
+        async def send(message):
+            await telegram.send_message(chat_id=CHAT_ID, text=message)
+        return send
 
     def telegram_log(line):
         print(line)
@@ -126,10 +127,11 @@ async def main():
         except OSError:
             pass
 
-    # Alerts are queued and sent in the background, so a slow Telegram never
-    # holds up trading (Dec 3: DOGE waited ~16 min mid-cycle to send).
-    alerts = AlertQueue(send, log=telegram_log)
-    sender = asyncio.create_task(alerts.run())
+    # Alerts are queued and sent by their own thread: a slow Telegram never holds
+    # up trading (Dec 3: DOGE waited ~16 min), and the exchange calls, which
+    # freeze this program while they wait, never starve the sending.
+    alerts = AlertQueue(make_send, log=telegram_log)
+    alerts.start()
 
     async def alert(message):
         print(message)
@@ -142,7 +144,7 @@ async def main():
         unsent = await alerts.flush(15)
         if unsent:
             print(f"[TELEGRAM] {unsent} alert(s) not sent before closing.")
-        sender.cancel()
+        alerts.stop()
 
 
 async def run_grid(alert):

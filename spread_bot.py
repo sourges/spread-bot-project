@@ -56,14 +56,17 @@ class SpreadBot:
                                                      write_timeout=TELEGRAM_TIMEOUT,
                                                      pool_timeout=TELEGRAM_TIMEOUT))
 
-        async def send(text):
-            await self.telegram_bot.send_message(chat_id=self.chat_id, text=text)
+        def make_send():
+            async def send(text):
+                await self.telegram_bot.send_message(chat_id=self.chat_id, text=text)
+            return send
 
         def result(message, ok):
             print(f"[TELEGRAM SENT] {message}" if ok else f"[MESSAGE] {message}")
 
-        # Alerts are sent in the background so a slow Telegram never holds up trading
-        self.alerts = AlertQueue(send, on_result=result)
+        # Alerts are sent by their own thread, so neither a slow Telegram nor the
+        # exchange calls (which freeze this program while they wait) get in the way
+        self.alerts = AlertQueue(make_send, on_result=result)
         self.chat_id = chat_id
         self.check_interval = check_interval
         
@@ -543,7 +546,7 @@ class SpreadBot:
         """
         Run the bot continuously
         """
-        sender = asyncio.create_task(self.alerts.run())     # sends queued alerts
+        self.alerts.start()                     # sender thread for queued alerts
         try:
             await self.run_until_stopped()
         finally:
@@ -551,7 +554,7 @@ class SpreadBot:
             unsent = await self.alerts.flush(15)
             if unsent:
                 print(f"[TELEGRAM] {unsent} alert(s) not sent before closing.")
-            sender.cancel()
+            self.alerts.stop()
 
     async def run_until_stopped(self):
         await self.recover()

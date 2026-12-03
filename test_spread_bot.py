@@ -274,12 +274,8 @@ class AlertQueueSpreadTest(unittest.IsolatedAsyncioTestCase):
                          telegram_token='123:fake', chat_id='1')
 
     async def test_send_alert_does_not_wait(self):
+        # no sender running at all: send_alert must still return at once
         bot = self.make()
-        never = asyncio.Event()
-
-        async def stuck(message):
-            await never.wait()
-        bot.alerts.send = stuck
         await asyncio.wait_for(bot.send_alert("✅ SELL FILLED!"), timeout=0.1)
         self.assertEqual(bot.alerts.queue.qsize(), 1)
 
@@ -290,7 +286,7 @@ class AlertQueueSpreadTest(unittest.IsolatedAsyncioTestCase):
 
         async def send(message):
             sent.append(message)
-        bot.alerts.send = send
+        bot.alerts.make_send = lambda: send
 
         async def stop_at_once():
             await bot.send_alert("⏹️ BOT STOPPED")
