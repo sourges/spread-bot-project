@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import io
 import os
@@ -264,6 +265,40 @@ class TelegramTimeoutTest(unittest.TestCase):
         bot = SpreadBot(FakeExchange(), 'USDG/USD', 0.9999, 1.0, 100,
                         telegram_token='123:fake', chat_id='1')
         self.assertEqual(bot.telegram_bot.request.read_timeout, 30)
+
+
+class AlertQueueSpreadTest(unittest.IsolatedAsyncioTestCase):
+
+    def make(self):
+        return SpreadBot(FakeExchange(), 'USDG/USD', 0.9999, 1.0, 100,
+                         telegram_token='123:fake', chat_id='1')
+
+    async def test_send_alert_does_not_wait(self):
+        bot = self.make()
+        never = asyncio.Event()
+
+        async def stuck(message):
+            await never.wait()
+        bot.alerts.send = stuck
+        await asyncio.wait_for(bot.send_alert("✅ SELL FILLED!"), timeout=0.1)
+        self.assertEqual(bot.alerts.queue.qsize(), 1)
+
+    async def test_alerts_sent_before_closing(self):
+        # the bot stops right after queueing a message: run_continuous must still send it
+        bot = self.make()
+        sent = []
+
+        async def send(message):
+            sent.append(message)
+        bot.alerts.send = send
+
+        async def stop_at_once():
+            await bot.send_alert("⏹️ BOT STOPPED")
+        bot.run_until_stopped = stop_at_once
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            await bot.run_continuous()
+        self.assertEqual(sent, ["⏹️ BOT STOPPED"])
+        self.assertIn("[TELEGRAM SENT] ⏹️ BOT STOPPED", out.getvalue())
 
 class PostOnlyStepTest(unittest.IsolatedAsyncioTestCase):
     """Post-only orders, 5 tries per price, one step further, hourly move back.

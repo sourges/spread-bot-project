@@ -7,7 +7,7 @@ from telegram.request import HTTPXRequest
 from grid import (geometric_levels, tick_to_decimals, check_config, preview_lines, market_price,
                   extend_below, is_extension)
 from grid_state import load_grid_state
-from telegram_send import send_with_retries
+from telegram_send import AlertQueue
 from grid_bot import (GridBot, run_bots, print_status, daily_summary, check_funding,
                       write_error, ERRORS_FILE)
 from bots_config import BOTS, CHECK_INTERVAL, DRY_RUN, SUMMARY_HOUR
@@ -126,10 +126,27 @@ async def main():
         except OSError:
             pass
 
+    # Alerts are queued and sent in the background, so a slow Telegram never
+    # holds up trading (Dec 3: DOGE waited ~16 min mid-cycle to send).
+    alerts = AlertQueue(send, log=telegram_log)
+    sender = asyncio.create_task(alerts.run())
+
     async def alert(message):
         print(message)
-        await send_with_retries(send, message, log=telegram_log)    # up to 3 tries, never raises
+        alerts.put(message)                 # returns at once; sent in order, up to 3 tries
 
+    try:
+        await run_grid(alert)
+    finally:
+        # also on Ctrl+C: give the queue a moment so the STOPPED alerts go out
+        unsent = await alerts.flush(15)
+        if unsent:
+            print(f"[TELEGRAM] {unsent} alert(s) not sent before closing.")
+        sender.cancel()
+
+
+async def run_grid(alert):
+    """Build the bots and run them (until Ctrl+C or they all stop)."""
     exchanges = {}
     bots = []
     for cfg in BOTS:

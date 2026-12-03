@@ -1,8 +1,11 @@
+import asyncio
 import contextlib
 import io
+import time
 import unittest
+from unittest.mock import patch
 from telegram.error import TimedOut, NetworkError, BadRequest
-from telegram_send import send_with_retries
+from telegram_send import send_with_retries, AlertQueue
 
 
 class FakeTelegram:
@@ -70,6 +73,79 @@ class SendWithRetriesTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("retrying in 0s (try 2/3)", lines[0])
         self.assertEqual(out.getvalue(), "")        # nothing printed directly
 
+
+
+class AlertQueueTest(unittest.IsolatedAsyncioTestCase):
+
+    async def start(self, send, **kw):
+        alerts = AlertQueue(send, log=self.lines.append, wait=0, **kw)
+        self.sender = asyncio.create_task(alerts.run())
+        return alerts
+
+    def setUp(self):
+        self.lines = []
+        self.sender = None
+
+    async def asyncTearDown(self):
+        if self.sender:
+            self.sender.cancel()
+
+    async def test_put_never_waits_for_telegram(self):
+        # Telegram "hangs" (never answers): putting 3 alerts must still be instant
+        never = asyncio.Event()
+
+        async def stuck(message):
+            await never.wait()
+        alerts = await self.start(stuck)
+        began = time.monotonic()
+        for m in ('a', 'b', 'c'):
+            alerts.put(m)
+        self.assertLess(time.monotonic() - began, 0.05)
+
+    async def test_sends_in_order(self):
+        sent = []
+
+        async def send(message):
+            await asyncio.sleep(0)
+            sent.append(message)
+        alerts = await self.start(send)
+        for m in ('1', '2', '3'):
+            alerts.put(m)
+        self.assertEqual(await alerts.flush(1), 0)
+        self.assertEqual(sent, ['1', '2', '3'])
+
+    async def test_retries_and_keeps_going_after_a_failure(self):
+        # 'a' times out once then works; 'b' fails 3 times (gives up); 'c' works
+        failures = {'a': 1, 'b': 3}
+        sent, results = [], []
+
+        async def send(message):
+            if failures.get(message, 0) > 0:
+                failures[message] -= 1
+                raise TimedOut()
+            sent.append(message)
+        alerts = await self.start(send, on_result=lambda m, ok: results.append((m, ok)))
+        for m in ('a', 'b', 'c'):
+            alerts.put(m)
+        await alerts.flush(1)
+        self.assertEqual(sent, ['a', 'c'])
+        self.assertEqual(results, [('a', True), ('b', False), ('c', True)])
+        self.assertEqual((alerts.sent, alerts.failed), (2, 1))
+        self.assertTrue(any('gave up after 3 tries' in line for line in self.lines))
+
+    async def test_flush_gives_up_after_timeout(self):
+        never = asyncio.Event()
+
+        async def stuck(message):
+            await never.wait()
+        alerts = await self.start(stuck)
+        alerts.put('a')
+        alerts.put('b')
+        began = time.monotonic()
+        # time limit: a flush that ignores its timeout would hang here forever
+        left = await asyncio.wait_for(alerts.flush(0.1), timeout=2)
+        self.assertLess(time.monotonic() - began, 1)
+        self.assertEqual(left, 1)          # 'a' is being sent (stuck), 'b' still waiting
 
 if __name__ == '__main__':
     unittest.main()

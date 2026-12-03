@@ -46,6 +46,13 @@ TEMPORARY_ERRORS = (
 )
 
 
+# The exchange's sign-in check sometimes fails for a moment (Coinbase: 401 on
+# Nov 5, "PERMISSION_DENIED ... DeadlineExceeded" on Dec 2) while the same key
+# keeps working for the other bots. Retry that many cycles IN A ROW before
+# stopping, so a really revoked or expired key still stops the bot in minutes.
+MAX_LOGIN_ERRORS = 3
+
+
 def is_temporary(error):
     """True if this ExchangeError is a known harmless glitch: retry, don't stop."""
     return any(text in str(error) for text in TEMPORARY_ERRORS)
@@ -93,6 +100,7 @@ class GridBot:
         self.csv_file = csv_file or f"grid_completed_{self.name}.csv"
         self.errors_file = errors_file or ERRORS_FILE
         self.step = 'starting'      # what the bot is doing right now, for the errors file
+        self.login_errors = 0       # sign-in errors in a row (see MAX_LOGIN_ERRORS)
 
         self.coin = pair.split('/')[0]      # 'CRV'
         self.quote = pair.split('/')[1]     # 'USD'
@@ -508,9 +516,19 @@ class GridBot:
             while True:
                 try:
                     await self.run_cycle()
+                    self.login_errors = 0           # a good cycle: the sign-in works
                 except ccxt.NetworkError as e:
                     # Internet or Kraken hiccup: nothing changed, just try again.
                     self.log_error(f"Network problem, retrying next cycle: {e}")
+                except ccxt.AuthenticationError as e:
+                    # includes PermissionDenied. Before ExchangeError: it's a kind of it.
+                    self.login_errors += 1
+                    if self.login_errors > MAX_LOGIN_ERRORS:
+                        self.log_error(f"{self.login_errors} login errors in a row: "
+                                       f"check the API key")
+                        raise                   # stop (handled below)
+                    self.log_error(f"Login error {self.login_errors}/{MAX_LOGIN_ERRORS} "
+                                   f"(exchange's sign-in check failed), retrying next cycle: {e}")
                 except ccxt.ExchangeError as e:
                     if not is_temporary(e):
                         raise                   # anything else: stop (handled below)

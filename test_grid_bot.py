@@ -672,6 +672,56 @@ class GridBotTest(unittest.IsolatedAsyncioTestCase):
         await self.run_briefly()
         self.assertEqual(self.error_lines(), [])
 
+    # ---------- sign-in (login) errors ----------
+    LOGIN_ERROR = ccxt.PermissionDenied(
+        'coinbase {"error":"PERMISSION_DENIED","message":"[service auth] invalid token, '
+        'reason: ... DeadlineExceeded ..."}')          # the Dec 2 DOGE error
+
+    def ticker_failing_on(self, bad_calls):
+        """fetch_ticker that raises the login error on these call numbers (1 = first)."""
+        real = self.exchange.fetch_ticker
+        calls = []
+
+        def ticker(symbol):
+            calls.append(symbol)
+            if len(calls) in bad_calls:
+                raise self.LOGIN_ERROR
+            return real(symbol)
+        return ticker
+
+    async def test_one_login_error_is_retried(self):
+        self.exchange.fetch_ticker = self.ticker_failing_on({1})
+        await self.run_briefly()                           # still running = not stopped
+        self.assertFalse(any('🛑' in a for a in self.alerts))
+        self.assertEqual(self.bot.login_errors, 0)         # reset by the good cycle after
+        lines = self.error_lines()
+        self.assertEqual(len(lines), 1)
+        self.assertIn("Login error 1/3 (exchange's sign-in check failed)", lines[0])
+
+    async def test_three_in_a_row_still_running(self):
+        self.exchange.fetch_ticker = self.ticker_failing_on({1, 2, 3})
+        await self.run_briefly()
+        self.assertFalse(any('🛑' in a for a in self.alerts))
+
+    async def test_four_in_a_row_stops(self):
+        self.exchange.fetch_ticker = self.ticker_failing_on({1, 2, 3, 4})
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(ccxt.PermissionDenied):
+                await asyncio.wait_for(self.bot.run_continuous(), timeout=1)
+        self.assertEqual(self.bot.status, 'stopped')
+        self.assertTrue(any('🛑 GRID BOT STOPPED - unexpected error\nPermissionDenied' in a
+                            for a in self.alerts))
+        self.assertTrue(any("4 login errors in a row: check the API key" in line
+                            for line in self.error_lines()))
+
+    async def test_good_cycle_resets_the_count(self):
+        # 6 errors in total, but never more than 2 in a row: error, error, ok, error, error,
+        # ok, error, error -> never stops
+        self.exchange.fetch_ticker = self.ticker_failing_on({1, 2, 4, 5, 7, 8})
+        await self.run_briefly()
+        self.assertFalse(any('🛑' in a for a in self.alerts))
+        self.assertEqual(sum('Login error' in line for line in self.error_lines()), 6)
+
     # ---------- exchange glitches ----------
 
     async def test_kraken_no_data_is_retried(self):

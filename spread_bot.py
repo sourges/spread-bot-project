@@ -6,7 +6,7 @@ from telegram import Bot
 from telegram.request import HTTPXRequest
 from log_trade import log_trade
 from state import save_state, load_state, save_totals, load_totals
-from telegram_send import send_with_retries
+from telegram_send import AlertQueue
 from order_cost import trades_cost
 
 
@@ -55,6 +55,15 @@ class SpreadBot:
                                                      read_timeout=TELEGRAM_TIMEOUT,
                                                      write_timeout=TELEGRAM_TIMEOUT,
                                                      pool_timeout=TELEGRAM_TIMEOUT))
+
+        async def send(text):
+            await self.telegram_bot.send_message(chat_id=self.chat_id, text=text)
+
+        def result(message, ok):
+            print(f"[TELEGRAM SENT] {message}" if ok else f"[MESSAGE] {message}")
+
+        # Alerts are sent in the background so a slow Telegram never holds up trading
+        self.alerts = AlertQueue(send, on_result=result)
         self.chat_id = chat_id
         self.check_interval = check_interval
         
@@ -534,7 +543,17 @@ class SpreadBot:
         """
         Run the bot continuously
         """
+        sender = asyncio.create_task(self.alerts.run())     # sends queued alerts
+        try:
+            await self.run_until_stopped()
+        finally:
+            # also on Ctrl+C: give the queue a moment so the last alerts go out
+            unsent = await self.alerts.flush(15)
+            if unsent:
+                print(f"[TELEGRAM] {unsent} alert(s) not sent before closing.")
+            sender.cancel()
 
+    async def run_until_stopped(self):
         await self.recover()
 
         cycle_count = 0
@@ -556,14 +575,7 @@ class SpreadBot:
             raise  # re-raise so the program can exit cleanly
     
     async def send_alert(self, message):
-        """
-        Send message to Telegram
-        """
-        async def send(text):
-            await self.telegram_bot.send_message(chat_id=self.chat_id, text=text)
-
-        # up to 3 tries on time-outs/network problems, never raises
-        if await send_with_retries(send, message):
-            print(f"[TELEGRAM SENT] {message}")
-        else:
-            print(f"[MESSAGE] {message}")
+        """Queue a Telegram message. Returns at once: the background sender
+        (started in run_continuous) sends it, up to 3 tries, and prints
+        [TELEGRAM SENT] or [MESSAGE] when done."""
+        self.alerts.put(message)
