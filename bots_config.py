@@ -16,8 +16,8 @@ BOTS = [
      'usd_per_entry': 67, 'count': 2},
 
     {'exchange': 'coinbase', 'pair': 'CRV/USDC',
-    'lower': 0.2, 'upper': 1.2, 'levels': 61,
-    'usd_per_entry': 70, 'count': 2, 'extend_lower': 0.15},
+     'lower': 0.2, 'upper': 1.2, 'levels': 61,
+     'usd_per_entry': 70, 'count': 2, 'extend_lower': 0.1275},
 
     {'exchange': 'kraken', 'pair': 'CAKE/USD',
      'lower': 0.9996, 'upper': 4.693, 'levels': 53,
