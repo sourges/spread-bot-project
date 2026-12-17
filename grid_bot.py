@@ -43,7 +43,13 @@ def write_error(filename, who, step, message):
 # used to stop the bot. Matched against the error text.
 TEMPORARY_ERRORS = (
     'EGeneral:No data',         # Kraken, e.g. Oct 29 04:01 (stopped CRV and CAKE)
+    '"error":"INTERNAL"',       # Coinbase "Something went wrong", Dec 14 19:07 (stopped UNI)
 )
+
+# Glitches from the list above are retried, but not forever: that many cycles
+# IN A ROW and the bot stops with 🛑, so a lasting exchange problem still gets
+# your attention. A good cycle resets the count.
+MAX_GLITCHES = 5
 
 
 # The exchange's sign-in check sometimes fails for a moment (Coinbase: 401 on
@@ -101,6 +107,7 @@ class GridBot:
         self.errors_file = errors_file or ERRORS_FILE
         self.step = 'starting'      # what the bot is doing right now, for the errors file
         self.login_errors = 0       # sign-in errors in a row (see MAX_LOGIN_ERRORS)
+        self.glitches = 0           # exchange glitches in a row (see MAX_GLITCHES)
 
         self.coin = pair.split('/')[0]      # 'CRV'
         self.quote = pair.split('/')[1]     # 'USD'
@@ -517,6 +524,7 @@ class GridBot:
                 try:
                     await self.run_cycle()
                     self.login_errors = 0           # a good cycle: the sign-in works
+                    self.glitches = 0               # ... and the exchange answers normally
                 except ccxt.NetworkError as e:
                     # Internet or Kraken hiccup: nothing changed, just try again.
                     self.log_error(f"Network problem, retrying next cycle: {e}")
@@ -532,9 +540,15 @@ class GridBot:
                 except ccxt.ExchangeError as e:
                     if not is_temporary(e):
                         raise                   # anything else: stop (handled below)
+                    self.glitches += 1
+                    if self.glitches > MAX_GLITCHES:
+                        self.log_error(f"{self.glitches} exchange glitches in a row: "
+                                       f"check the exchange's status page")
+                        raise                   # stop (handled below)
                     # Still visible if it keeps happening: "no cycle for 10 min"
                     # on screen and in the 9 AM summary.
-                    self.log_error(f"Exchange glitch, retrying next cycle: {e}")
+                    self.log_error(f"Exchange glitch {self.glitches}/{MAX_GLITCHES}, "
+                                   f"retrying next cycle: {e}")
                 await asyncio.sleep(self.check_interval)
         except OrderProblem as e:
             self.status = 'stopped'

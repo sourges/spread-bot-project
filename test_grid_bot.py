@@ -634,7 +634,7 @@ class GridBotTest(unittest.IsolatedAsyncioTestCase):
         await self.run_briefly()
         lines = self.error_lines()
         self.assertEqual(len(lines), 1)
-        self.assertIn(" | kraken CRV/USD | price check | Exchange glitch, retrying next cycle: ",
+        self.assertIn(" | kraken CRV/USD | price check | Exchange glitch 1/5, retrying next cycle: ",
                       lines[0])
         self.assertIn("EGeneral:No data", lines[0])
 
@@ -753,6 +753,68 @@ class GridBotTest(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(self.bot.run_continuous(), timeout=1)
         self.assertEqual(self.bot.status, 'stopped')
         self.assertTrue(any('🛑 GRID BOT STOPPED - unexpected error' in a for a in self.alerts))
+
+    # ---------- Coinbase INTERNAL ("Something went wrong") ----------
+    INTERNAL_ERROR = ccxt.ExchangeError(
+        'coinbase {"error":"INTERNAL","error_details":"Something went wrong",'
+        '"message":"Something went wrong"}')           # the Dec 14 UNI error
+
+    def ticker_glitching_on(self, bad_calls):
+        """fetch_ticker that raises Coinbase's INTERNAL error on these call numbers."""
+        real = self.exchange.fetch_ticker
+        calls = []
+
+        def ticker(symbol):
+            calls.append(symbol)
+            if len(calls) in bad_calls:
+                raise self.INTERNAL_ERROR
+            return real(symbol)
+        return ticker
+
+    async def test_coinbase_internal_is_retried(self):
+        self.exchange.fetch_ticker = self.ticker_glitching_on({1})
+        await self.run_briefly()                           # still running = not stopped
+        self.assertFalse(any('🛑' in a for a in self.alerts))
+        self.assertEqual(self.bot.glitches, 0)             # reset by the good cycle after
+        # by hand: price 0.3795 -> buys 0.36964, 0.35884; sell 0.38077 = 3 orders
+        self.assertEqual(len(self.exchange.fetch_open_orders('CRV/USD')), 3)
+        lines = self.error_lines()
+        self.assertEqual(len(lines), 1)
+        self.assertIn("Exchange glitch 1/5, retrying next cycle: ", lines[0])
+        self.assertIn('"error":"INTERNAL"', lines[0])
+
+    async def test_five_glitches_in_a_row_still_running(self):
+        self.exchange.fetch_ticker = self.ticker_glitching_on({1, 2, 3, 4, 5})
+        await self.run_briefly()
+        self.assertFalse(any('🛑' in a for a in self.alerts))
+
+    async def test_six_glitches_in_a_row_stops(self):
+        self.exchange.fetch_ticker = self.ticker_glitching_on({1, 2, 3, 4, 5, 6})
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(ccxt.ExchangeError):
+                # timeout: if the bot wrongly retried forever, fail instead of hanging
+                await asyncio.wait_for(self.bot.run_continuous(), timeout=1)
+        self.assertEqual(self.bot.status, 'stopped')
+        self.assertTrue(any('🛑 GRID BOT STOPPED - unexpected error\nExchangeError' in a
+                            for a in self.alerts))
+        self.assertTrue(any("6 exchange glitches in a row: check the exchange's status page"
+                            in line for line in self.error_lines()))
+
+    async def test_good_cycle_resets_the_glitch_count(self):
+        # 8 glitches in total, never more than 4 in a row -> never stops
+        self.exchange.fetch_ticker = self.ticker_glitching_on({1, 2, 3, 4, 6, 7, 8, 9})
+        await self.run_briefly()
+        self.assertFalse(any('🛑' in a for a in self.alerts))
+        self.assertEqual(sum('Exchange glitch' in line for line in self.error_lines()), 8)
+
+    async def test_other_coinbase_error_still_stops(self):
+        def broken(symbol):
+            raise ccxt.ExchangeError('coinbase {"error":"INVALID_ARGUMENT","message":"bad"}')
+        self.exchange.fetch_ticker = broken
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(ccxt.ExchangeError):
+                await asyncio.wait_for(self.bot.run_continuous(), timeout=1)
+        self.assertEqual(self.bot.status, 'stopped')
 
     async def test_helpers_stop_when_bots_stop(self):
         class BrokenExchange(FakeExchange):
