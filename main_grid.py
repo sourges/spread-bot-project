@@ -1,5 +1,6 @@
 import asyncio
 import os
+import time
 import ccxt
 from dotenv import load_dotenv
 from telegram import Bot
@@ -9,7 +10,7 @@ from grid import (geometric_levels, tick_to_decimals, check_config, preview_line
 from grid_state import load_grid_state
 from telegram_send import AlertQueue
 from grid_bot import (GridBot, run_bots, print_status, daily_summary, check_funding,
-                      write_error, ERRORS_FILE)
+                      write_error, ERRORS_FILE, is_temporary)
 from bots_config import BOTS, CHECK_INTERVAL, DRY_RUN, SUMMARY_HOUR
 
 load_dotenv()
@@ -25,6 +26,35 @@ def to_decimals(exchange, precision):
     return int(precision)
 
 
+# Startup asks the exchange for markets and prices BEFORE the bots run, so the
+# bots' own retries don't cover it. Coinbase's "INTERNAL / Something went wrong"
+# on Dec 17 crashed the whole program right there. Retry a few times first;
+# if the exchange is still failing after that, stop as before.
+STARTUP_TRIES = 5
+STARTUP_WAIT = 10       # seconds between tries (5 tries = ~40 s at most)
+
+
+def startup_call(what, call, tries=None, wait=None, sleep=time.sleep):
+    """call() with retries for glitches: network problems, known temporary
+    exchange errors and a sign-in check that fails for a moment.
+    Anything else, or still failing after `tries`, is raised."""
+    tries = STARTUP_TRIES if tries is None else tries
+    wait = STARTUP_WAIT if wait is None else wait
+    for attempt in range(1, tries + 1):
+        try:
+            return call()
+        except (ccxt.NetworkError, ccxt.AuthenticationError) as e:
+            error = e
+        except ccxt.ExchangeError as e:
+            if not is_temporary(e):
+                raise
+            error = e
+        if attempt == tries:
+            raise error
+        print(f"⚠️ {what} failed (try {attempt}/{tries}), retrying in {wait}s: {error}")
+        sleep(wait)
+
+
 def make_exchange(name):
     """One connection per exchange, shared by all its bots, so ccxt can
     pace requests across them and stay under the account's rate limit.
@@ -34,7 +64,7 @@ def make_exchange(name):
     if not key or not secret:
         raise ValueError(f"Missing {name.upper()}_API_KEY or {name.upper()}_API_SECRET in .env")
     exchange = getattr(ccxt, name)({'apiKey': key, 'secret': secret})
-    exchange.load_markets()
+    startup_call(f"{name} markets", exchange.load_markets)
     return exchange
 
 
@@ -68,7 +98,8 @@ def build_bot(exchange, cfg, alert):
     # so after a restart it shows what's really open, not a fresh grid.
     state = load_grid_state(bot.state_file)
     trades = state['trades'] if state else []
-    price = market_price(exchange.fetch_ticker(pair))
+    price = market_price(startup_call(f"{exchange.id} {pair} price",
+                                      lambda: exchange.fetch_ticker(pair)))
     print(f"\n=== {exchange.id} {pair} ===")
     if extended_from is not None:
         added = len(levels) - len(state['levels'])

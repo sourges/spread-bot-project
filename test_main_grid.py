@@ -5,7 +5,8 @@ import unittest
 import ccxt
 from grid import geometric_levels, extend_below
 from grid_state import save_grid_state
-from main_grid import build_bot
+import main_grid
+from main_grid import build_bot, startup_call
 
 
 class FakeMarketExchange:
@@ -92,6 +93,97 @@ class BuildBotExtendTest(unittest.TestCase):
         self.assertEqual(bot.levels, saved)
         self.assertNotIn("extending", screen)
         self.assertNotIn("settings changed", screen)
+
+
+INTERNAL = 'coinbase {"error":"INTERNAL","error_details":"Something went wrong","message":"Something went wrong"}'
+
+
+def failing(errors, result='ok'):
+    """A call that raises these errors one after another, then returns result."""
+    calls = []
+
+    def call():
+        calls.append(1)
+        if len(calls) <= len(errors):
+            raise errors[len(calls) - 1]
+        return result
+    call.calls = calls
+    return call
+
+
+class StartupCallTest(unittest.TestCase):
+    """Dec 17: Coinbase INTERNAL on the startup price check crashed main_grid."""
+
+    def run_call(self, call, tries=5):
+        waits = []
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            result = startup_call('coinbase DOGE/USDC price', call, tries=tries, wait=10,
+                                  sleep=waits.append)
+        return result, waits, out.getvalue()
+
+    def test_works_first_time_no_wait(self):
+        result, waits, screen = self.run_call(failing([]))
+        self.assertEqual(result, 'ok')
+        self.assertEqual(waits, [])
+        self.assertEqual(screen, '')
+
+    def test_coinbase_internal_retried(self):
+        call = failing([ccxt.ExchangeError(INTERNAL)] * 2)
+        result, waits, screen = self.run_call(call)
+        self.assertEqual(result, 'ok')
+        self.assertEqual(len(call.calls), 3)
+        self.assertEqual(waits, [10, 10])
+        self.assertIn("coinbase DOGE/USDC price failed (try 1/5), retrying in 10s", screen)
+
+    def test_network_and_login_glitch_retried(self):
+        call = failing([ccxt.RequestTimeout('timeout'), ccxt.PermissionDenied('DeadlineExceeded')])
+        result, waits, _ = self.run_call(call)
+        self.assertEqual(result, 'ok')
+
+    def test_gives_up_after_tries(self):
+        call = failing([ccxt.ExchangeError(INTERNAL)] * 5)
+        with self.assertRaises(ccxt.ExchangeError):
+            self.run_call(call, tries=5)
+        self.assertEqual(len(call.calls), 5)
+
+    def test_other_error_not_retried(self):
+        call = failing([ccxt.BadSymbol('no such pair')])
+        with self.assertRaises(ccxt.BadSymbol):
+            self.run_call(call)
+        self.assertEqual(len(call.calls), 1)
+
+
+class GlitchyTicker(FakeMarketExchange):
+    def __init__(self, glitches):
+        self.glitches = glitches
+
+    def fetch_ticker(self, pair):
+        if self.glitches:
+            self.glitches -= 1
+            raise ccxt.ExchangeError(INTERNAL)
+        return super().fetch_ticker(pair)
+
+
+class BuildBotGlitchTest(unittest.TestCase):
+    CFG = BuildBotExtendTest.CFG
+
+    async def no_alert(self, message):
+        pass
+
+    def setUp(self):
+        self.old_wait = main_grid.STARTUP_WAIT
+        main_grid.STARTUP_WAIT = 0              # no real waiting in tests
+
+    def tearDown(self):
+        main_grid.STARTUP_WAIT = self.old_wait
+
+    def test_startup_price_glitch_does_not_crash(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            bot = build_bot(GlitchyTicker(2), self.CFG, self.no_alert)
+        self.assertEqual(len(bot.levels), 61)
+        self.assertIn("price failed (try 2/5)", out.getvalue())
+        self.assertIn("Price 0.2098", out.getvalue())       # mid of 0.2097 / 0.2099
+
 
 if __name__ == '__main__':
     unittest.main()
